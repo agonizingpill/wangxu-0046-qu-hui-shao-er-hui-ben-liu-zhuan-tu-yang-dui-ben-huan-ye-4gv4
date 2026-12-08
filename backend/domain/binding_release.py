@@ -1,4 +1,4 @@
-"""Seal the same-printing upright leaf after trace, visual and reuse checks."""
+"""Seal the upright leaf after trace, visual, printing-lineage and reuse checks."""
 from core.errors import DomainError
 from domain.bit_weights import corpus, digest
 from domain.contracts import Source
@@ -19,14 +19,15 @@ def release(conn, code, proof, actor):
     if latest_scan is None or result["repair"] != code or result["sample"] != latest_scan["id"]:
         raise DomainError(409, "Folio comparison must refer to this repair's latest capture")
     candidate = get(conn, latest_scan["loose_leaf"], lock=True)
-    if candidate["edition"] != repair["edition"]:
-        raise DomainError(409, "A held leaf from another printing cannot be swapped into this copy")
-    conn.execute("SELECT 1 FROM picture_editions WHERE code=%s FOR UPDATE", (repair["edition"],)).fetchone()
+    for printing in sorted({repair["edition"], candidate["edition"]}):
+        conn.execute("SELECT 1 FROM picture_editions WHERE code=%s FOR UPDATE", (printing,))
     edition_ref = edition(conn, repair["edition"])
     if candidate["origin"] == Source.WORKSHOP and edition_ref["copy_policy"] != "workshop_authorized":
         raise DomainError(409, "This printing does not authorize a workshop-reproduced leaf")
     if result["atlas_sha256"] != digest(corpus(conn, repair["edition"])):
         raise DomainError(409, "Atlas reference evidence changed; repeat the shape comparison")
+    if candidate["edition"] != repair["edition"]:
+        cross_printing(conn, repair, candidate, edition_ref, result)
     match = result["nearest"][0]
     if not result["clear_match"] or match["leaf_no"] != repair["leaf_no"] or match["rotation"]:
         raise DomainError(409, "Capture must resolve to the expected page in upright orientation")
@@ -37,10 +38,23 @@ def release(conn, code, proof, actor):
         raise DomainError(409, "Independent binding authorization is required")
     return conn.execute(
         """
-        INSERT INTO binding_releases(repair,loose_leaf,sample,orientation_check,match_job,signed_by)
-        VALUES (%s,%s,%s,%s,%s,%s) RETURNING *
-        """, (code, candidate["code"], latest_scan["id"], witness["id"], proof.job_id, actor),
+        INSERT INTO binding_releases(repair,loose_leaf,sample,orientation_check,match_job,signed_by,copy_edition,leaf_edition)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *
+        """, (code, candidate["code"], latest_scan["id"], witness["id"], proof.job_id, actor,
+              repair["edition"], candidate["edition"]),
     ).fetchone()
+
+
+def cross_printing(conn, repair, candidate, edition_ref, result):
+    if edition(conn, candidate["edition"])["title_code"] != edition_ref["title_code"]:
+        raise DomainError(409, "A held leaf from another title cannot be swapped into this copy")
+    if result.get("leaf_printing") != candidate["edition"] \
+            or result.get("leaf_atlas_sha256") != digest(corpus(conn, candidate["edition"])):
+        raise DomainError(409, "Leaf-source printing atlas evidence changed; repeat the shape comparison")
+    expected = leaf(conn, repair["edition"], repair["leaf_no"])["shape_bits"]
+    donor = leaf(conn, candidate["edition"], repair["leaf_no"])["shape_bits"]
+    if expected != donor:
+        raise DomainError(409, "Printings only nearly match on this page; the slot stays empty")
 
 
 def for_repair(conn, code):

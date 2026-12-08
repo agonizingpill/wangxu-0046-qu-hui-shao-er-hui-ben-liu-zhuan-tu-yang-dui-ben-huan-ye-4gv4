@@ -1,6 +1,6 @@
 # 取绘 · 少儿绘本流转图样对本换页
 
-竹桥亲子阅读站维护两个印次的虚构绘本《风车洼的手套》。过去凭封面和页码补配，两个印次同名且内页近似，图样倒放时容易装反，补描照片和实物捐页也没有分账。服务接收流转册、印次图样采点、备选活页来源及人工朝向凭证，向借阅岗输出恢复投放的装页签收记录。全部图样为合成二值特征。
+竹桥亲子阅读站维护两个印次的虚构绘本《风车洼的手套》。过去凭封面和页码补配，两个印次同名且内页近似，图样倒放时容易装反，补描照片和实物捐页也没有分账。服务接收流转册、印次图样采点、备选活页来源及人工朝向凭证，向借阅岗输出恢复投放的装页签收记录。全部图样为合成二值特征。第一印捐页不足或迟到时，允许用另一印次完全相同的内页代补（见下文"跨印次代页"）。
 
 | 角色 | 工作 |
 |---|---|
@@ -30,6 +30,14 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 查 `GET /picture-editions/WIND-P1` 和 `GET /circulating-copies`。用 `POST /binding-repairs` 开案，依次调用 `/binding-repairs/{code}/samples`、`/matching`、`/orientation`、`/release`。异步作业用 `GET /jobs/{id}`，案卷用 `GET /binding-repairs/{code}`。seed 含两个印次、流转册、参考图样及三种备选页。
 
+## 跨印次代页
+
+开案、采点、比对、朝向、签放流程不变。散页入库时 `edition` 记来源印次，与册子原印次分账。签放按以下规则放行跨印次散页：
+
+- 两印次须属同一书名，且该页两印主图样逐位完全相同；仅相近（如差一位）的页留缺不补。
+- 比对结果钉住册子原印次的图鉴摘要，跨印次时另钉出页印次的图鉴摘要。任一印次迟到补扫（新增复刻记录）都会使旧比对失效，须对同一采点重新比对后再签放；重试沿用同一张实页，不会重复耗用另一张。
+- 装页签收记录 `copy_edition`（册子原印次）与 `leaf_edition`（出页印次），`GET /binding-repairs/{code}` 回读可分清两者；一张实页全站只能耗用一次。
+
 | 技术 | 职责 |
 |---|---|
 | Python 3.12 / FastAPI | 册版、保留、修复与签放 |
@@ -42,7 +50,7 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 ## 模型
 
-逐位权重由同版不同页之间的出现均衡及同页对齐复刻的一致性决定，权重归一化。查询特征分别原向与反向，与同印次页比较加权 Hamming。绝对距离与第二名边界同时合格才进入候选；至少四页各两个复刻。模型 SHA-256 用于确保流程中新增图样记录不会绕过复验。签发另检源印次、工作坊授权、人工朝向、装订边、来源唯一耗用。
+逐位权重由同版不同页之间的出现均衡及同页对齐复刻的一致性决定，权重归一化。查询特征分别原向与反向，与同印次页比较加权 Hamming。绝对距离与第二名边界同时合格才进入候选；至少四页各两个复刻。模型 SHA-256 用于确保流程中新增图样记录不会绕过复验。签发另检源印次、两印完全相同、双印次图鉴摘要、工作坊授权、人工朝向、装订边、来源唯一耗用。
 
 `backend/domain/` 含册版、流转、采集、算法及装页。`backend/migrations/` 管领域存储。 `Fault`、`Source`、`Side` 见 `domain/contracts.py` 和迁移 010、020、030。MIT License，见 [LICENSE](LICENSE)。
 
@@ -63,7 +71,7 @@ docker compose exec -T backend python -m scripts.seed_demo
 │   │   ├── edition_atlas.py        保存各印次的参考页与图样
 │   │   ├── shape_similarity.py     比较二值图样并评估候选页
 │   │   ├── reading_orientation.py  核对页面实际装入朝向
-│   │   ├── binding_release.py      绑定实物页凭据并生成装页放行记录
+│   │   ├── binding_release.py      绑定实物页凭据，核验跨印次代页并生成装页放行记录
 │   │   ├── tasks.py                为 worker 注册本项目的异步任务
 │   │   └── seed.py                 准备业务演示数据
 │   ├── migrations/                 按编号执行的 PostgreSQL 迁移，覆盖绘本印次、流转修复和装页签收
